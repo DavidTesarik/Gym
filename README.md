@@ -43,6 +43,7 @@ Aplikace se pak spouští přes celou obrazovku jako normální appka a funguje 
 
 - Tréninky se ukládají jen v telefonu, v aplikaci na ploše. Na iPhonu má aplikace na ploše vlastní úložiště, oddělené od Safari.
 - Jednou za čas udělej zálohu: **Nastavení (ozubené kolo) → Zálohovat data (JSON)**. Obnovíš ji přes **Obnovit ze zálohy**.
+- Pro vyhodnocení tréninku je v Nastavení **Export pro analýzu (JSON)**: soubor `gym-export-RRRR-MM-DD.json` s celou historií, tělesnou váhou, testy a spočítanými přehledy (rekordy, týdny, trendy). Váhy jsou vždy v kg, data ve formátu ISO. Nejde o zálohu – obnovit se z něj nedá.
 - Pokud už máš tréninky ve verzi z Claude: tam dej *Zálohovat data*, soubor si pošli do telefonu a v nové aplikaci ho načti přes *Obnovit ze zálohy*.
 
 ## Aktualizace aplikace

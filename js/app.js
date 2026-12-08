@@ -1679,6 +1679,7 @@ function openSettings() {
         <div class="li"><div class="grow"><div style="font-weight:600">Ukládání</div><div class="tiny faint">${sync.col ? 'Data se ukládají na tvůj účet (soukromě) a synchronizují mezi zařízeními. Kopie zůstává i v tomto zařízení pro trénink bez signálu.' : 'Data se ukládají jen v tomto zařízení (v aplikaci na ploše). Jednou za čas je zálohuj – při smazání aplikace nebo dat prohlížeče by zmizela.'}</div>${syncMsg ? `<div class="tiny" style="color:var(--warn)">${esc(syncMsg)}</div>` : ''}</div><span class="sync ${sync.status}" data-sync><i></i>${syncLabel()}</span></div>
         <button class="li" data-a="exportJson"><div class="grow"><div style="font-weight:600">Zálohovat data (JSON)</div><div class="tiny faint">${S().meta.lastBackup ? 'Poslední záloha ' + fmtDate(S().meta.lastBackup) : 'Zatím nezálohováno'}</div></div></button>
         <button class="li" data-a="exportCsv"><div class="grow" style="font-weight:600">Export sérií do tabulky (CSV)</div></button>
+        <button class="li" data-a="exportAnalysis"><div class="grow"><div style="font-weight:600">Export pro analýzu (JSON)</div><div class="tiny faint">Pro vyhodnocení tréninku (Kondice). Jednotky vždy kg, data ISO.</div></div></button>
         <label class="li" style="cursor:pointer"><div class="grow" style="font-weight:600">Obnovit ze zálohy</div><input type="file" accept="application/json,.json" id="impf" class="sr" aria-label="Soubor zálohy"></label>
         <button class="li" data-a="wipe" style="color:var(--warn);font-weight:600">Smazat všechna data</button>
       </div>
@@ -1809,6 +1810,125 @@ A.exportCsv = () => {
   for (const w of allWorkouts().slice().reverse()) for (const e of w.ex) { const ex = exById(e.ex); e.sets.forEach((s, i) => rows.push([isoDay(w.start), w.name, ex.n, i + 1, s.k, s.side || '', s.kg ?? '', s.reps ?? '', s.sec ?? '', s.cm ?? '', s.mph ?? '', s.rpe ?? ''])); }
   const csv = rows.map(r => r.map(c => /[",;\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : c).join(';')).join('\n');
   offerFile(`svih-serie-${isoDay(Date.now())}.csv`, 'text/csv', '﻿' + csv);
+};
+/* ---------- Export pro analýzu (Kondice) ----------
+   Schéma: AI_Knowledge\Apky\gym\export-schema.md (při změně struktury uprav i dokument; nekompatibilní změna = zvýšit schemaVersion).
+   Váhy vždy v kg, data = místní kalendářní den YYYY-MM-DD, časy = ISO 8601 UTC, týdny = ISO (pondělí). Z konzole: analysisExport() */
+function analysisExport(now = Date.now()) {
+  rebuildExMap();
+  const r2 = v => v == null || !isFinite(v) ? null : Math.round(v * 100) / 100;
+  const r1 = v => v == null || !isFinite(v) ? null : Math.round(v * 10) / 10;
+  const num = v => v == null || v === '' || isNaN(+v) ? null : +v;
+  const kmh = mph => mph == null ? null : r1(mph * 1.609344);
+  const iso = t => t ? new Date(t).toISOString() : null;
+  const dayAdd = (d, n) => { const [y, m, dd] = d.split('-').map(Number); return isoDay(new Date(y, m - 1, dd + n)); };
+  const dayNum = d => { const [y, m, dd] = d.split('-').map(Number); return Date.UTC(y, m - 1, dd) / DAY; };
+  const monday = t => { const d = new Date(t); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return isoDay(d); };
+  const KIND = { n:'work', w:'warmup', f:'failure', d:'drop' };
+  const isWork = s => s.k !== 'w';
+  const today = isoDay(now);
+  const ws = allWorkouts().slice().reverse(); // nejstarší první
+  const inRange = (from, to) => ws.filter(w => { const d = isoDay(w.start); return d >= from && d <= to; });
+  const minutes = list => list.reduce((a, w) => a + (w.end && w.start ? (w.end - w.start) / 6e4 : 0), 0);
+  const musSets = (list, div = 1) => { const o = {}; for (const m of Object.keys(MUSCLES)) o[m] = 0;
+    for (const w of list) for (const e of w.ex) { const d = exById(e.ex); const n = (e.sets || []).filter(isWork).length; for (const m of d.m || []) o[m] = (o[m] || 0) + n; for (const m of d.s || []) o[m] = (o[m] || 0) + n * .5; }
+    for (const m in o) o[m] = r2(o[m] / div); return o; };
+  const progName = id => (id && (S().programs.find(p => p.id === id) || {}).name) || null;
+
+  const used = [...new Set(ws.flatMap(w => w.ex.map(e => e.ex)))].sort();
+  const exercises = used.map(id => { const d = exById(id);
+    return { id, name: d.n, type: d.t || null, primary: d.m || [], secondary: d.s || [], focus: d.f || [], equipment: d.eq || null, sided: !!d.sd, custom: !!d.custom, inLibrary: !!EXMAP[id] }; });
+
+  const workouts = ws.map(w => { const st = sumStats([w]);
+    return { id: w.id, date: isoDay(w.start), start: iso(w.start), end: iso(w.end), durationMin: w.end && w.start ? r1((w.end - w.start) / 6e4) : null,
+      name: w.name || null, program: progName(w.programId), mode: w.mode || 'normal', note: w.note || null,
+      totals: { workSets: st.sets, warmupSets: w.ex.reduce((a, e) => a + (e.sets || []).filter(s => !isWork(s)).length, 0), volumeKg: r2(st.vol) },
+      exercises: w.ex.map(e => ({ exerciseId: e.ex, name: exById(e.ex).n, note: e.note || null,
+        sets: (e.sets || []).map((s, i) => { const mph = num(s.mph);
+          return { n: i + 1, kind: KIND[s.k] || (s.k ? String(s.k) : 'work'), side: s.side || null, kg: r2(num(s.kg)), reps: num(s.reps), sec: num(s.sec), cm: num(s.cm), mph, kmh: kmh(mph), rpe: num(s.rpe), pr: !!s.pr, interval: !!s.iv, at: iso(s.at) }; }) })) }; });
+
+  const bodyweight = (S().bw || []).filter(x => x && x.d && num(x.v) != null).slice().sort((a, b) => a.d.localeCompare(b.d)).map(x => ({ date: x.d, kg: r2(+x.v) }));
+
+  const TD = {}; for (const t of TESTS) TD[t.id] = t;
+  const tests = [];
+  for (const t of (S().tests || []).slice().sort((a, b) => String(a.d).localeCompare(String(b.d)) || String(a.t).localeCompare(String(b.t)))) {
+    const td = TD[t.t];
+    for (const [side, raw] of [[null, t.v], ['L', t.L], ['P', t.P]]) { const v = num(raw); if (v == null) continue;
+      const row = { date: t.d, testId: t.t, name: td ? td.n : String(t.t), unit: td ? td.u : null, value: v, side }; if (row.unit === 'mph') row.kmh = kmh(v); tests.push(row); }
+  }
+
+  const gm = {};
+  for (const w of ws) for (const e of w.ex) { const d = exById(e.ex); if (d.t !== 'speed') continue;
+    for (const s of e.sets || []) { if (!isWork(s)) continue; const day = isoDay(w.start), side = s.side || null, mph = num(s.mph);
+      const g = gm[day + '|' + e.ex + '|' + (side || '')] ||= { date: day, exerciseId: e.ex, name: d.n, side, bestMph: null, bestKmh: null, swings: 0, sets: 0 };
+      g.sets++; g.swings += num(s.reps) || 0; if (mph != null && mph > (g.bestMph || 0)) g.bestMph = mph; } }
+  const golfSpeed = Object.values(gm).filter(g => g.bestMph).map(g => ({ ...g, bestKmh: kmh(g.bestMph) }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.exerciseId.localeCompare(b.exerciseId) || String(a.side).localeCompare(String(b.side)));
+
+  // rekordy a e1RM po dnech (pracovní série, skóre série = setScore jako v appce)
+  const METRIC = { wr:['e1rm', 'kg'], bw:['repsWeighted', 'score'], time:['sec', 's'], dist:['cm', 'cm'], speed:['mph', 'mph'], complex:['rounds', 'reps'] };
+  const records = [], e1 = {};
+  for (const id of used) { const d = exById(id); let best = 0, bs = null, bd = null, heavy = 0, maxReps = 0;
+    for (const { w, it } of (histIndex().byEx[id] || []).slice().reverse()) for (const s of it.sets || []) { if (!isWork(s)) continue;
+      const sc = setScore(d, s), day = isoDay(w.start);
+      if (sc > best + 1e-9) { best = sc; bs = s; bd = day; }
+      heavy = Math.max(heavy, +s.kg || 0); maxReps = Math.max(maxReps, +s.reps || 0);
+      if (d.t === 'wr' && sc > 0) { const m = e1[id] ||= {}; m[day] = Math.max(m[day] || 0, sc); } }
+    if (!bs) continue; const [metric, unit] = METRIC[d.t] || ['score', null];
+    const rec = { exerciseId: id, name: d.n, type: d.t, metric, best: r2(best), unit, date: bd,
+      bestSet: { kg: r2(num(bs.kg)), reps: num(bs.reps), sec: num(bs.sec), cm: num(bs.cm), mph: num(bs.mph), side: bs.side || null, rpe: num(bs.rpe) } };
+    if (d.t === 'wr') { rec.e1rmKg = r2(best); rec.heaviestKg = r2(heavy); }
+    if (d.t === 'wr' || d.t === 'bw') rec.maxReps = maxReps;
+    if (unit === 'mph') rec.bestKmh = kmh(best);
+    records.push(rec); }
+  const e1rmSeries = Object.keys(e1).sort().map(id => ({ exerciseId: id, name: exById(id).n, points: Object.keys(e1[id]).sort().map(day => ({ date: day, e1rmKg: r2(e1[id][day]) })) }));
+
+  // týdny (ISO, od pondělí), od týdne prvního tréninku po aktuální, i prázdné
+  const byWeek = {}; for (const w of ws) (byWeek[monday(w.start)] ||= []).push(w);
+  const weekly = []; const curMon = monday(now);
+  if (ws.length) for (let k = monday(ws[0].start); k <= curMon; k = dayAdd(k, 7)) { const list = byWeek[k] || []; const st = sumStats(list);
+    weekly.push({ week: k, workouts: list.length, workSets: st.sets, volumeKg: r2(st.vol), minutes: r1(minutes(list)), setsByMuscle: musSets(list) }); }
+
+  const goal = SET().weekGoal; const n4 = inRange(dayAdd(today, -27), today).length, n12 = inRange(dayAdd(today, -83), today).length;
+  const full12 = weekly.filter(x => x.week < curMon).slice(-12);
+  const frequency = { weekGoal: goal, last4w: { workouts: n4, perWeek: r2(n4 / 4) }, last12w: { workouts: n12, perWeek: r2(n12 / 12) },
+    allTime: { workouts: ws.length, weeks: weekly.length, perWeek: weekly.length ? r2(ws.length / weekly.length) : null },
+    weeksMeetingGoalLast12: full12.filter(x => x.workouts >= goal).length, weeksCountedLast12: full12.length };
+
+  const trend = days => {
+    const to = today, from = dayAdd(today, -(days - 1)), pto = dayAdd(from, -1), pfrom = dayAdd(from, -days), wk = days / 7;
+    const cur = inRange(from, to), prev = inRange(pfrom, pto), sc = sumStats(cur), sp = sumStats(prev);
+    const cmp = (a, b) => ({ cur: r2(a), prev: r2(b), delta: r2(r2(a) - r2(b)) });
+    const mc = musSets(cur, wk), mp = musSets(prev, wk), mus = {};
+    for (const m of new Set([...Object.keys(mc), ...Object.keys(mp)])) mus[m] = cmp(mc[m] || 0, mp[m] || 0);
+    const pts = bodyweight.filter(p => p.date >= from && p.date <= to); let bwT = null;
+    if (pts.length >= 2) { const xs = pts.map(p => dayNum(p.date)), ys = pts.map(p => p.kg); const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length;
+      let sxy = 0, sxx = 0; xs.forEach((x, i) => { sxy += (x - mx) * (ys[i] - my); sxx += (x - mx) ** 2; });
+      bwT = { points: pts.length, startKg: pts[0].kg, endKg: pts[pts.length - 1].kg, changeKg: r2(pts[pts.length - 1].kg - pts[0].kg), slopeKgPerWeek: sxx ? r2(sxy / sxx * 7) : null }; }
+    const bestIn = (m, a, b) => { let v = 0; for (const d in m) if (d >= a && d <= b) v = Math.max(v, m[d]); return v; };
+    const e1t = [];
+    for (const id of Object.keys(e1).sort()) { const c = bestIn(e1[id], from, to), p = bestIn(e1[id], pfrom, pto);
+      if (c && p) e1t.push({ exerciseId: id, name: exById(id).n, cur: r2(c), prev: r2(p), deltaKg: r2(c - p), deltaPct: r1((c - p) / p * 100) }); }
+    const gt = {};
+    for (const g of golfSpeed) { const o = gt[g.exerciseId + '|' + (g.side || '')] ||= { exerciseId: g.exerciseId, name: g.name, side: g.side, c: 0, p: 0 };
+      if (g.date >= from && g.date <= to) o.c = Math.max(o.c, g.bestMph); else if (g.date >= pfrom && g.date <= pto) o.p = Math.max(o.p, g.bestMph); }
+    return { days, window: { from, to }, previous: { from: pfrom, to: pto }, previousCovered: ws.length ? isoDay(ws[0].start) <= pfrom : false,
+      workoutsPerWeek: cmp(cur.length / wk, prev.length / wk), workSetsPerWeek: cmp(sc.sets / wk, sp.sets / wk), volumeKgPerWeek: cmp(sc.vol / wk, sp.vol / wk),
+      minutesPerWeek: cmp(minutes(cur) / wk, minutes(prev) / wk), setsByMusclePerWeek: mus, bodyweight: bwT, e1rm: e1t,
+      golfSpeed: Object.values(gt).filter(o => o.c && o.p).map(o => ({ exerciseId: o.exerciseId, name: o.name, side: o.side, curMph: o.c, prevMph: o.p, deltaMph: r2(o.c - o.p) })) };
+  };
+
+  let tz = null; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch {}
+  return { schemaVersion: 1, app: 'gym', generatedAt: iso(now), timezone: tz,
+    units: { weight:'kg', speed:'mph', speedAlt:'km/h', distance:'cm', time:'s', date:'YYYY-MM-DD local' },
+    range: { from: ws.length ? isoDay(ws[0].start) : null, to: ws.length ? isoDay(ws[ws.length - 1].start) : null, workouts: ws.length, today },
+    settings: { uiUnit: SET().unit, weekGoal: goal, rpeEnabled: !!SET().rpe },
+    muscles: { ...MUSCLES }, exercises, workouts, bodyweight, tests, golfSpeed,
+    computed: { records, e1rm: e1rmSeries, weekly, frequency, trends: { '4w': trend(28), '12w': trend(84) } } };
+}
+A.exportAnalysis = async () => {
+  let data; try { data = JSON.stringify(analysisExport(), null, 1); } catch (e) { toast('Export se nepodařil'); return; }
+  await offerFile(`gym-export-${isoDay(Date.now())}.json`, 'application/json', data);
 };
 function importFile(f) {
   const r = new FileReader();
