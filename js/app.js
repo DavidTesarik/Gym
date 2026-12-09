@@ -1681,7 +1681,8 @@ function openSettings() {
         <button class="li" data-a="exportCsv"><div class="grow" style="font-weight:600">Export sérií do tabulky (CSV)</div></button>
         <button class="li" data-a="exportAnalysis"><div class="grow"><div style="font-weight:600">Export pro analýzu (JSON)</div><div class="tiny faint">Pro vyhodnocení tréninku (Kondice). Jednotky vždy kg, data ISO.</div></div></button>
         <label class="li" style="cursor:pointer"><div class="grow" style="font-weight:600">Obnovit ze zálohy</div><input type="file" accept="application/json,.json" id="impf" class="sr" aria-label="Soubor zálohy"></label>
-        <button class="li" data-a="wipe" style="color:var(--warn);font-weight:600">Smazat všechna data</button>
+        <button class="li" data-a="wipe"><div class="grow"><div style="color:var(--warn);font-weight:600">Smazat tréninky</div><div class="tiny faint">Smaže historii tréninků. Plány, vlastní cviky, testy, váha a nastavení zůstanou.</div></div></button>
+        <button class="li" data-a="blank"><div class="grow"><div style="color:var(--warn);font-weight:600">Začít úplně od nuly</div><div class="tiny faint">Smaže úplně vše včetně plánů, testů, váhy a nastavení. Aplikace bude jako po první instalaci.</div></div></button>
       </div>
       <p class="tiny faint" style="margin:0">Ukázky cviků jsou kreslené kroky, pro přesnou techniku použij odkaz na video. Rekordy počítá appka z odhadu maxima na 1 opakování, u výbušných a golfových cviků z rychlosti nebo vzdálenosti.</p></div>`;
   }, { full: true });
@@ -1939,9 +1940,25 @@ function importFile(f) {
     } catch { toast('Soubor není platná záloha aplikace Gym'); } };
   r.readAsText(f);
 }
-A.wipe = () => confirmSheet('Smazat všechna data?', 'Smaže tréninky, plány, testy i nastavení. Nejde vrátit. Doporučujeme nejdřív zálohu.', [
+A.wipe = () => confirmSheet('Smazat tréninky?', 'Smaže historii tréninků i rozběhnutý trénink. Plány, vlastní cviky, testy, tělesná váha a nastavení zůstanou. Nejde vrátit. Doporučujeme nejdřív zálohu.', [
   { label:'Nejdřív zálohovat', fn: A.exportJson },
-  { label:'Smazat vše', cls:'danger', fn: () => { const old = docKeys(); DB = normalize({}); for (const k of old) if (!getDoc(k)) sync.queue.set(k, true); touch('state'); touch('active'); lsFlush(); while (ovStack.length) closeSheet(); TAB = 'train'; render(); toast('Data smazána'); } }]);
+  { label:'Smazat tréninky', cls:'danger', fn: () => { const old = docKeys(); DB = normalize({}); for (const k of old) if (!getDoc(k)) sync.queue.set(k, true); touch('state'); touch('active'); lsFlush(); while (ovStack.length) closeSheet(); TAB = 'train'; render(); toast('Tréninky smazány'); } }]);
+/* Začít úplně od nuly: smaže vše (i plány, vlastní cviky, testy, váhu, nastavení, filtr knihovny), dvojí potvrzení */
+A.blank = () => confirmSheet('Začít úplně od nuly?', 'Smaže <b>úplně vše</b>: tréninky, plány a programy, vlastní cviky, testy, tělesnou váhu i všechna nastavení. Aplikace bude jako po první instalaci. Pokud se data ukládají na účet, smažou se i tam. Nejde vrátit, obnovit půjde jen ze zálohy.', [
+  { label:'Nejdřív zálohovat', fn: A.exportJson },
+  { label:'Pokračovat ke smazání', cls:'danger', fn: () => confirmSheet('Opravdu smazat úplně vše?', 'Poslední potvrzení. Po smazání se aplikace znovu načte.', [
+    { label:'Ano, smazat úplně vše', cls:'danger', fn: blankSlate }]) }]);
+async function blankSlate() {
+  const old = docKeys();
+  DB = { state: { _u:0, settings:{ ...DEFAULT_SETTINGS }, programs:[], activeProgramId:null, custom:[], tests:[], bw:[], meta:{ onboarded:false, lastBackup:0 } },
+    active: { _u:0, w:null, restEnd:0, restTotal:0 }, months: {} };
+  for (const k of old) if (!getDoc(k)) sync.queue.set(k, true);
+  touch('state'); touch('active'); lsFlush();
+  try { localStorage.removeItem('svih.lib'); } catch {}
+  while (ovStack.length) closeSheet();
+  if (sync.col) { toast('Mažu data i na účtu…'); clearTimeout(sync.timer); flushRemote(); const t0 = Date.now(); while ((sync.queue.size || sync.writing) && Date.now() - t0 < 10000) await new Promise(r => setTimeout(r, 200)); }
+  location.reload();
+}
 
 /* ===================== Start ===================== */
 document.addEventListener('click', e => {
